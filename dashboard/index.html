@@ -1,0 +1,524 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Signals Console</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script
+      crossorigin
+      src="https://unpkg.com/react@18/umd/react.development.js"
+    ></script>
+    <script
+      crossorigin
+      src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"
+    ></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <style>
+      html {
+        color-scheme: light;
+      }
+      body {
+        letter-spacing: 0;
+      }
+      button,
+      input,
+      textarea {
+        letter-spacing: 0;
+      }
+    </style>
+  </head>
+  <body class="min-h-screen bg-zinc-100 text-zinc-950">
+    <div id="root"></div>
+
+    <script type="text/babel">
+      const { useEffect, useMemo, useState } = React;
+
+      function App() {
+        const [baseUrl, setBaseUrl] = useState("http://localhost:8080");
+        const [apiKey, setApiKey] = useState("change-me");
+        const [userId, setUserId] = useState("demo-user");
+        const [type, setType] = useState("note");
+        const [payload, setPayload] = useState("hello from dashboard");
+        const [idemKey, setIdemKey] = useState(`demo-${Date.now()}`);
+        const [limit, setLimit] = useState(10);
+        const [burstCount, setBurstCount] = useState(8);
+        const [health, setHealth] = useState({
+          state: "unknown",
+          detail: "Not checked",
+        });
+        const [history, setHistory] = useState([]);
+        const [responses, setResponses] = useState([]);
+        const [rateRun, setRateRun] = useState([]);
+        const [idempotencyRun, setIdempotencyRun] = useState(null);
+
+        const headers = useMemo(
+          () => ({
+            "Content-Type": "application/json",
+            "X-API-Key": apiKey,
+          }),
+          [apiKey],
+        );
+
+        function logResponse(label, status, body) {
+          setResponses((prev) =>
+            [
+              {
+                id: `${Date.now()}-${Math.random()}`,
+                at: new Date().toLocaleTimeString(),
+                label,
+                status,
+                body,
+              },
+              ...prev,
+            ].slice(0, 12),
+          );
+        }
+
+        async function callApi(label, path, options = {}) {
+          try {
+            const response = await fetch(`${baseUrl}${path}`, options);
+            const text = await response.text();
+            const body = text ? JSON.parse(text) : {};
+            logResponse(label, response.status, body);
+            return { status: response.status, body };
+          } catch (error) {
+            const body = { error: error.message };
+            logResponse(label, "network", body);
+            return { status: "network", body };
+          }
+        }
+
+        async function checkHealth() {
+          const result = await callApi("GET /healthz", "/healthz");
+          setHealth(
+            result.status === 200
+              ? { state: "healthy", detail: "API is responding" }
+              : { state: "down", detail: "API did not return 200" },
+          );
+        }
+
+        async function createSignal(
+          extraHeaders = {},
+          label = "POST /v1/signals",
+        ) {
+          const result = await callApi(label, "/v1/signals", {
+            method: "POST",
+            headers: { ...headers, ...extraHeaders },
+            body: JSON.stringify({ userId, type, payload }),
+          });
+          if (result.status === 200) await refreshHistory(false);
+          return result;
+        }
+
+        async function refreshHistory(shouldLog = true) {
+          const result = await callApi(
+            shouldLog ? "GET /v1/signals" : "History refresh",
+            `/v1/signals?userId=${encodeURIComponent(userId)}&limit=${limit}`,
+            { headers },
+          );
+          if (result.status === 200) setHistory(result.body.items || []);
+          return result;
+        }
+
+        async function runIdempotencyTest() {
+          const key = idemKey || `demo-${Date.now()}`;
+          const results = await Promise.all(
+            Array.from({ length: 10 }, () =>
+              createSignal({ "Idempotency-Key": key }, "Idempotency replay"),
+            ),
+          );
+          const ids = [
+            ...new Set(
+              results.filter((r) => r.status === 200).map((r) => r.body.id),
+            ),
+          ];
+          setIdempotencyRun({
+            key,
+            total: results.length,
+            success: results.filter((r) => r.status === 200).length,
+            uniqueIds: ids.length,
+            id: ids[0] || null,
+          });
+          await refreshHistory(false);
+        }
+
+        async function runBurstTest() {
+          const results = await Promise.all(
+            Array.from({ length: Number(burstCount) || 1 }, (_, i) =>
+              callApi(`Burst ${i + 1}`, "/v1/signals", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                  userId,
+                  type,
+                  payload: `${payload} #${i + 1}`,
+                }),
+              }),
+            ),
+          );
+          setRateRun(
+            results.map((r, index) => ({ index: index + 1, status: r.status })),
+          );
+          await refreshHistory(false);
+        }
+
+        useEffect(() => {
+          checkHealth();
+        }, []);
+
+        const healthTone =
+          health.state === "healthy"
+            ? "bg-emerald-500"
+            : health.state === "down"
+              ? "bg-rose-500"
+              : "bg-amber-500";
+
+        return (
+          <main className="mx-auto grid min-h-screen w-full max-w-7xl gap-4 p-4 lg:grid-cols-[360px_1fr_420px]">
+            <section className="rounded-lg border border-zinc-200 bg-white p-4 shadow-sm">
+              <div className="mb-4 flex items-center justify-between">
+                <div>
+                  <h1 className="text-xl font-semibold">Signals Console</h1>
+                  <p className="text-sm text-zinc-500">
+                    Production behavior demo
+                  </p>
+                </div>
+                <span className={`h-3 w-3 rounded-full ${healthTone}`}></span>
+              </div>
+
+              <Field label="API base">
+                <input
+                  className="input"
+                  value={baseUrl}
+                  onChange={(e) => setBaseUrl(e.target.value)}
+                />
+              </Field>
+              <Field label="API key">
+                <input
+                  className="input"
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                />
+              </Field>
+              <Field label="User ID">
+                <input
+                  className="input"
+                  value={userId}
+                  onChange={(e) => setUserId(e.target.value)}
+                />
+              </Field>
+              <Field label="Type">
+                <input
+                  className="input"
+                  value={type}
+                  onChange={(e) => setType(e.target.value)}
+                />
+              </Field>
+              <Field label="Payload">
+                <textarea
+                  className="input min-h-24 resize-none"
+                  value={payload}
+                  onChange={(e) => setPayload(e.target.value)}
+                />
+              </Field>
+              <Field label="Idempotency-Key">
+                <div className="flex gap-2">
+                  <input
+                    className="input"
+                    value={idemKey}
+                    onChange={(e) => setIdemKey(e.target.value)}
+                  />
+                  <button
+                    className="iconButton"
+                    title="Generate key"
+                    onClick={() => setIdemKey(`demo-${Date.now()}`)}
+                  >
+                    +
+                  </button>
+                </div>
+              </Field>
+
+              <div className="grid grid-cols-2 gap-2 pt-2">
+                <button
+                  className="primaryButton"
+                  onClick={() => createSignal()}
+                >
+                  Create
+                </button>
+                <button className="secondaryButton" onClick={refreshHistory}>
+                  Refresh
+                </button>
+                <button className="secondaryButton" onClick={checkHealth}>
+                  Health
+                </button>
+                <button
+                  className="secondaryButton"
+                  onClick={runIdempotencyTest}
+                >
+                  Replay
+                </button>
+              </div>
+            </section>
+
+            <section className="space-y-4">
+              <div className="rounded-lg border border-zinc-200 bg-white p-4 shadow-sm">
+                <div className="mb-3 flex items-center justify-between">
+                  <h2 className="text-base font-semibold">Health Status</h2>
+                  <button className="smallButton" onClick={checkHealth}>
+                    Check
+                  </button>
+                </div>
+                <div className="flex items-center gap-3">
+                  <span className={`h-4 w-4 rounded-full ${healthTone}`}></span>
+                  <div>
+                    <p className="font-medium capitalize">{health.state}</p>
+                    <p className="text-sm text-zinc-500">{health.detail}</p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-zinc-200 bg-white p-4 shadow-sm">
+                <div className="mb-3 flex items-center justify-between gap-3">
+                  <h2 className="text-base font-semibold">
+                    Rate-Limit Behavior
+                  </h2>
+                  <div className="flex items-center gap-2">
+                    <input
+                      className="h-9 w-20 rounded-md border border-zinc-300 px-2 text-sm"
+                      type="number"
+                      min="1"
+                      value={burstCount}
+                      onChange={(e) => setBurstCount(e.target.value)}
+                    />
+                    <button className="smallButton" onClick={runBurstTest}>
+                      Burst
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-8 gap-2 sm:grid-cols-12">
+                  {rateRun.length === 0 ? (
+                    <p className="col-span-full text-sm text-zinc-500">
+                      No burst run yet.
+                    </p>
+                  ) : (
+                    rateRun.map((item) => (
+                      <div
+                        key={item.index}
+                        title={`Request ${item.index}: ${item.status}`}
+                        className={`flex aspect-square items-center justify-center rounded-md text-xs font-semibold ${
+                          item.status === 200
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-rose-100 text-rose-800"
+                        }`}
+                      >
+                        {item.status}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-zinc-200 bg-white p-4 shadow-sm">
+                <h2 className="mb-3 text-base font-semibold">
+                  Idempotency Testing
+                </h2>
+                {idempotencyRun ? (
+                  <div className="grid gap-3 sm:grid-cols-4">
+                    <Metric label="Requests" value={idempotencyRun.total} />
+                    <Metric label="Success" value={idempotencyRun.success} />
+                    <Metric
+                      label="Unique IDs"
+                      value={idempotencyRun.uniqueIds}
+                    />
+                    <Metric
+                      label="Signal ID"
+                      value={idempotencyRun.id || "-"}
+                    />
+                  </div>
+                ) : (
+                  <p className="text-sm text-zinc-500">
+                    Run Replay to send 10 parallel requests with one key.
+                  </p>
+                )}
+              </div>
+            </section>
+
+            <section className="space-y-4">
+              <div className="rounded-lg border border-zinc-200 bg-white p-4 shadow-sm">
+                <div className="mb-3 flex items-center justify-between">
+                  <h2 className="text-base font-semibold">Signal History</h2>
+                  <div className="flex items-center gap-2">
+                    <input
+                      className="h-9 w-20 rounded-md border border-zinc-300 px-2 text-sm"
+                      type="number"
+                      min="1"
+                      max="100"
+                      value={limit}
+                      onChange={(e) => setLimit(e.target.value)}
+                    />
+                    <button className="smallButton" onClick={refreshHistory}>
+                      Load
+                    </button>
+                  </div>
+                </div>
+                <div className="max-h-80 space-y-2 overflow-auto pr-1">
+                  {history.length === 0 ? (
+                    <p className="text-sm text-zinc-500">No signals loaded.</p>
+                  ) : (
+                    history.map((item) => (
+                      <article
+                        key={item.id}
+                        className="rounded-lg border border-zinc-200 p-3"
+                      >
+                        <div className="mb-1 flex items-center justify-between gap-3">
+                          <span className="font-medium">#{item.id}</span>
+                          <span className="text-xs text-zinc-500">
+                            {new Date(item.createdAt).toLocaleTimeString()}
+                          </span>
+                        </div>
+                        <p className="text-sm text-zinc-700">{item.type}</p>
+                        <p className="break-words text-sm text-zinc-500">
+                          {item.payload}
+                        </p>
+                      </article>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-zinc-200 bg-zinc-950 p-4 text-zinc-50 shadow-sm">
+                <h2 className="mb-3 text-base font-semibold">
+                  Live API Responses
+                </h2>
+                <div className="max-h-96 space-y-3 overflow-auto pr-1">
+                  {responses.length === 0 ? (
+                    <p className="text-sm text-zinc-400">No responses yet.</p>
+                  ) : (
+                    responses.map((entry) => (
+                      <article
+                        key={entry.id}
+                        className="border-b border-zinc-800 pb-3 last:border-b-0"
+                      >
+                        <div className="mb-1 flex items-center justify-between gap-3 text-sm">
+                          <span>{entry.label}</span>
+                          <span
+                            className={
+                              entry.status === 200
+                                ? "text-emerald-300"
+                                : "text-amber-300"
+                            }
+                          >
+                            {entry.status}
+                          </span>
+                        </div>
+                        <pre className="overflow-auto whitespace-pre-wrap text-xs leading-5 text-zinc-300">
+                          {JSON.stringify(entry.body, null, 2)}
+                        </pre>
+                      </article>
+                    ))
+                  )}
+                </div>
+              </div>
+            </section>
+          </main>
+        );
+      }
+
+      function Field({ label, children }) {
+        return (
+          <label className="mb-3 block">
+            <span className="mb-1 block text-sm font-medium text-zinc-700">
+              {label}
+            </span>
+            {children}
+          </label>
+        );
+      }
+
+      function Metric({ label, value }) {
+        return (
+          <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-3">
+            <p className="text-xs font-medium uppercase text-zinc-500">
+              {label}
+            </p>
+            <p className="mt-1 truncate text-lg font-semibold">{value}</p>
+          </div>
+        );
+      }
+
+      tailwind.config = {
+        theme: {
+          extend: {
+            boxShadow: {
+              sm: "0 1px 2px rgb(0 0 0 / 0.06)",
+            },
+          },
+        },
+      };
+
+      const style = document.createElement("style");
+      style.innerHTML = `
+        .input {
+          width: 100%;
+          border-radius: 0.375rem;
+          border: 1px solid rgb(212 212 216);
+          background: white;
+          padding: 0.625rem 0.75rem;
+          font-size: 0.875rem;
+          line-height: 1.25rem;
+          outline: none;
+        }
+        .input:focus {
+          border-color: rgb(20 184 166);
+          box-shadow: 0 0 0 3px rgb(20 184 166 / 0.16);
+        }
+        .primaryButton,
+        .secondaryButton,
+        .smallButton,
+        .iconButton {
+          border-radius: 0.375rem;
+          font-weight: 600;
+          transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+        }
+        .primaryButton {
+          min-height: 2.5rem;
+          background: rgb(20 184 166);
+          color: white;
+        }
+        .primaryButton:hover {
+          background: rgb(15 118 110);
+        }
+        .secondaryButton,
+        .smallButton,
+        .iconButton {
+          border: 1px solid rgb(212 212 216);
+          background: white;
+          color: rgb(39 39 42);
+        }
+        .secondaryButton:hover,
+        .smallButton:hover,
+        .iconButton:hover {
+          background: rgb(244 244 245);
+        }
+        .secondaryButton {
+          min-height: 2.5rem;
+        }
+        .smallButton {
+          min-height: 2.25rem;
+          padding: 0 0.75rem;
+          font-size: 0.875rem;
+        }
+        .iconButton {
+          width: 2.5rem;
+          min-width: 2.5rem;
+          font-size: 1.25rem;
+          line-height: 1;
+        }
+      `;
+      document.head.appendChild(style);
+
+      ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+    </script>
+  </body>
+</html>
